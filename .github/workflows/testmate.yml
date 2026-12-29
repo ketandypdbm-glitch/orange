@@ -44,6 +44,8 @@ jobs:
         env:
           TESTMATE_WEBHOOK_URL: 'https://localhost:4579/api/integrations/github-actions/webhook'
           TESTMATE_WEBHOOK_SECRET: ${{ secrets.TESTMATE_WEBHOOK_SECRET }}
+          TESTMATE_TENANT_ID: '00000000-0000-0000-0000-000000000099'
+          TESTMATE_PROJECT_ID: '1'
           GIT_SHA: ${{ github.sha }}
           GIT_BRANCH: ${{ github.ref_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -98,6 +100,8 @@ jobs:
             errored,
             skipped,
             total,
+            tenantId: process.env.TESTMATE_TENANT_ID,
+            projectId: Number(process.env.TESTMATE_PROJECT_ID),
             gitSha: process.env.GIT_SHA,
             gitBranch: process.env.GIT_BRANCH,
             prNumber: process.env.PR_NUMBER || null,
@@ -115,7 +119,7 @@ jobs:
           const url = new URL(process.env.TESTMATE_WEBHOOK_URL);
           const options = {
             hostname: url.hostname,
-            port: 443,
+            port: url.port || 443,
             path: url.pathname + url.search,
             method: 'POST',
             headers: {
