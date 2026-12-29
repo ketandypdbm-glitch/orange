@@ -1,0 +1,139 @@
+# .github/workflows/testmate.yml
+# TestMate CI/CD Integration — auto-generated
+# Add TESTMATE_WEBHOOK_SECRET to your repository secrets.
+
+name: TestMate CI
+
+on:
+  push:
+    branches: ['**']
+  deployment:
+    types: [created]
+  workflow_dispatch:
+
+jobs:
+  testmate:
+    name: Run TestMate Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        id: playwright
+        run: |
+          npx playwright test --reporter=json > testmate-results.json || true
+        env:
+          CI: true
+
+      - name: Parse and post results to TestMate
+        if: always()
+        env:
+          TESTMATE_WEBHOOK_URL: 'https://localhost:4579/api/integrations/github-actions/webhook'
+          TESTMATE_WEBHOOK_SECRET: ${{ secrets.TESTMATE_WEBHOOK_SECRET }}
+          GIT_SHA: ${{ github.sha }}
+          GIT_BRANCH: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_RUN_ID: ${{ github.run_id }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const crypto = require('crypto');
+
+          let results = { suites: [] };
+          try {
+            results = JSON.parse(fs.readFileSync('testmate-results.json', 'utf8'));
+          } catch (e) {
+            console.log('No results file found, using empty results');
+          }
+
+          function flattenResults(suites) {
+            const out = [];
+            for (const suite of (suites || [])) {
+              for (const spec of (suite.specs || [])) {
+                for (const test of (spec.tests || [])) {
+                  const result = test.results?.[0] || {};
+                  out.push({
+                    title: spec.title,
+                    status: result.status === 'passed' ? 'passed'
+                           : result.status === 'skipped' ? 'skipped'
+                           : result.status === 'timedOut' ? 'errored'
+                           : 'failed',
+                    durationMs: result.duration || 0,
+                    errorMessage: result.error?.message || null,
+                  });
+                }
+              }
+              if (suite.suites) out.push(...flattenResults(suite.suites));
+            }
+            return out;
+          }
+
+          const testResults = flattenResults(results.suites);
+          const passed = testResults.filter(r => r.status === 'passed').length;
+          const failed = testResults.filter(r => r.status === 'failed').length;
+          const errored = testResults.filter(r => r.status === 'errored').length;
+          const skipped = testResults.filter(r => r.status === 'skipped').length;
+          const total = testResults.length;
+          const overallStatus = failed > 0 || errored > 0 ? 'failed' : total === 0 ? 'errored' : 'passed';
+
+          const payload = JSON.stringify({
+            status: overallStatus,
+            passed,
+            failed,
+            errored,
+            skipped,
+            total,
+            gitSha: process.env.GIT_SHA,
+            gitBranch: process.env.GIT_BRANCH,
+            prNumber: process.env.PR_NUMBER || null,
+            ciRunId: process.env.CI_RUN_ID,
+            ciRunUrl: process.env.CI_RUN_URL,
+            testResults,
+          });
+
+          const sig = 'sha256=' + crypto
+            .createHmac('sha256', process.env.TESTMATE_WEBHOOK_SECRET)
+            .update(payload)
+            .digest('hex');
+
+          const https = require('https');
+          const url = new URL(process.env.TESTMATE_WEBHOOK_URL);
+          const options = {
+            hostname: url.hostname,
+            port: 443,
+            path: url.pathname + url.search,
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+              'X-TestMate-Signature': sig,
+            },
+          };
+
+          const req = https.request(options, res => {
+            let body = '';
+            res.on('data', d => body += d);
+            res.on('end', () => {
+              console.log('TestMate webhook response:', res.statusCode, body);
+              if (res.statusCode !== 200) process.exit(1);
+            });
+          });
+          req.on('error', e => { console.error('Webhook error:', e); process.exit(1); });
+          req.write(payload);
+          req.end();
+          EOF
